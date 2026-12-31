@@ -265,10 +265,8 @@ public class AuthController {
     public ResponseEntity<?> getCandidates() {
         User currentUser = (User) SecurityContextHolder.getContext().getAuthentication().getPrincipal();
 
-        // Query all verified candidate users excluding self
-        List<User> candidates = userRepository.findByIdNot(currentUser.getId()).stream()
-                .filter(User::isVerified)
-                .collect(Collectors.toList());
+        // Let MongoDB exclude the current user and ineligible profiles before returning documents.
+        List<User> candidates = userRepository.findVerifiedCandidatesExcluding(currentUser.getId());
 
         if (candidates.isEmpty()) {
             return ResponseEntity.ok(Collections.emptyList());
@@ -282,9 +280,9 @@ public class AuthController {
         List<Double> scores = new ArrayList<>();
         boolean success = false;
 
-        boolean allCandidatesHaveCompatibleEmbeddings = userEmbeddingService.hasCurrentEmbedding(currentUser)
-                && candidates.stream().allMatch(candidate ->
-                        userEmbeddingService.hasCurrentEmbedding(candidate));
+        boolean hasCurrentEmbedding = userEmbeddingService.hasCurrentEmbedding(currentUser);
+        boolean allCandidatesHaveCompatibleEmbeddings = hasCurrentEmbedding
+                && candidates.stream().allMatch(userEmbeddingService::hasCurrentEmbedding);
 
         if (allCandidatesHaveCompatibleEmbeddings) {
             List<List<Double>> candidateEmbeddings = candidates.stream()
@@ -298,10 +296,25 @@ public class AuthController {
                 success = true;
             }
         } else if (currentUser.getVibeText() != null && !currentUser.getVibeText().trim().isEmpty()) {
-            // Existing users without embeddings continue through the text-based compatibility path.
-            Optional<List<Double>> aiScores = aiSimilarityClient.fetchScores(
-                    currentUser.getVibeText(),
-                    candidateVibes);
+            // Reuse compatible candidate vectors and let FastAPI batch-encode only missing ones.
+            boolean anyCandidateEmbedding = candidates.stream()
+                    .anyMatch(userEmbeddingService::hasCurrentEmbedding);
+            Optional<List<Double>> aiScores;
+            if (!hasCurrentEmbedding && !anyCandidateEmbedding) {
+                // Preserve the original text-only contract when no reusable vector exists.
+                aiScores = aiSimilarityClient.fetchScores(currentUser.getVibeText(), candidateVibes);
+            } else {
+                List<List<Double>> alignedCandidateEmbeddings = candidates.stream()
+                        .map(candidate -> userEmbeddingService.hasCurrentEmbedding(candidate)
+                                ? candidate.getEmbedding()
+                                : null)
+                        .collect(Collectors.toList());
+                aiScores = aiSimilarityClient.fetchScores(
+                        currentUser.getVibeText(),
+                        candidateVibes,
+                        hasCurrentEmbedding ? currentUser.getEmbedding() : null,
+                        alignedCandidateEmbeddings);
+            }
             if (aiScores.isPresent()) {
                 scores.addAll(aiScores.get());
                 success = true;
@@ -351,10 +364,41 @@ public class AuthController {
             return Collections.emptyList();
         }
 
-        return candidates.stream()
-                .sorted(Comparator.comparingDouble(CandidateResponse::getMatch_score).reversed())
-                .limit(topK)
+        Comparator<RankedCandidate> worstFirst = (left, right) -> {
+            int scoreComparison = Double.compare(
+                    left.candidate().getMatch_score(),
+                    right.candidate().getMatch_score());
+            return scoreComparison != 0
+                    ? scoreComparison
+                    : Integer.compare(right.index(), left.index());
+        };
+        Comparator<RankedCandidate> bestFirst = (left, right) -> {
+            int scoreComparison = Double.compare(
+                    right.candidate().getMatch_score(),
+                    left.candidate().getMatch_score());
+            return scoreComparison != 0
+                    ? scoreComparison
+                    : Integer.compare(left.index(), right.index());
+        };
+
+        PriorityQueue<RankedCandidate> topCandidates = new PriorityQueue<>(worstFirst);
+        for (int index = 0; index < candidates.size(); index++) {
+            RankedCandidate candidate = new RankedCandidate(index, candidates.get(index));
+            if (topCandidates.size() < topK) {
+                topCandidates.offer(candidate);
+            } else if (bestFirst.compare(candidate, topCandidates.peek()) < 0) {
+                topCandidates.poll();
+                topCandidates.offer(candidate);
+            }
+        }
+
+        return topCandidates.stream()
+                .sorted(bestFirst)
+                .map(RankedCandidate::candidate)
                 .collect(Collectors.toList());
+    }
+
+    private record RankedCandidate(int index, CandidateResponse candidate) {
     }
 
     @PostMapping("/like")

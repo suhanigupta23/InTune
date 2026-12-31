@@ -47,6 +47,20 @@ class CandidateRankingTest {
         assertEquals(0, AuthController.selectTopCandidates(List.of(), 10).size());
     }
 
+    @Test
+    void preservesOriginalOrderWhenScoresTie() {
+        List<AuthController.CandidateResponse> candidates = List.of(
+                candidate("first", 80),
+                candidate("second", 80),
+                candidate("third", 80));
+
+        List<AuthController.CandidateResponse> result =
+                AuthController.selectTopCandidates(candidates, 2);
+
+        assertEquals(List.of("first", "second"),
+                result.stream().map(AuthController.CandidateResponse::get_id).toList());
+    }
+
     private static AuthController.CandidateResponse candidate(String id, double score) {
         return AuthController.CandidateResponse.builder()
                 ._id(id)

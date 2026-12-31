@@ -18,5 +18,6 @@ public interface UserRepository extends MongoRepository<User, String> {
     @Query("{ '_id': ?0, 'isVerified': true }")
     Optional<User> findVerifiedById(String userId);
 
-    List<User> findByIdNot(String id);
+    @Query("{ '_id': { '$ne': ?0 }, 'isVerified': true }")
+    List<User> findVerifiedCandidatesExcluding(String userId);
 }

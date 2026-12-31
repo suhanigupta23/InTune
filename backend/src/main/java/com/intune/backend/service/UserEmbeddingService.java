@@ -37,7 +37,7 @@ public class UserEmbeddingService {
 
     public boolean hasCurrentEmbedding(User user) {
         return user.getEmbedding() != null
-                && !user.getEmbedding().isEmpty()
-                && embeddingModel.equals(user.getEmbeddingModel());
+                && embeddingModel.equals(user.getEmbeddingModel())
+                && AiSimilarityClient.isValidEmbedding(user.getEmbedding());
     }
 }

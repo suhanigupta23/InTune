@@ -9,6 +9,8 @@ import java.net.SocketTimeoutException;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.ArrayList;
+import java.util.Arrays;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -70,12 +72,11 @@ class AiSimilarityClientTest {
     @Test
     void returnsEmbeddingWhenFastApiGeneratesOneSuccessfully() {
         RestTemplate restTemplate = mock(RestTemplate.class);
+        List<Double> embedding = validEmbedding(0.12);
         when(restTemplate.postForObject(eq(EMBEDDING_URL), any(), eq(Map.class)))
-                .thenReturn(Map.of("embedding", List.of(0.12, -0.43, 0.81)));
+                .thenReturn(Map.of("embedding", embedding));
 
-        assertEquals(
-                Optional.of(List.of(0.12, -0.43, 0.81)),
-                client(restTemplate).fetchEmbedding("quiet lifestyle"));
+        assertEquals(Optional.of(embedding), client(restTemplate).fetchEmbedding("quiet lifestyle"));
     }
 
     @Test
@@ -84,11 +85,62 @@ class AiSimilarityClientTest {
         when(restTemplate.postForObject(eq(EMBEDDING_SIMILARITY_URL), any(), eq(Map.class)))
                 .thenReturn(Map.of("scores", List.of(88.5, 71.2)));
 
+        List<Double> anchor = validEmbedding(0.12);
+        List<Double> firstCandidate = validEmbedding(0.10);
+        List<Double> secondCandidate = validEmbedding(0.20);
+
         assertEquals(
                 Optional.of(List.of(88.5, 71.2)),
                 client(restTemplate).fetchScoresFromEmbeddings(
-                        List.of(0.12, -0.43, 0.81),
-                        List.of(List.of(0.10, -0.40, 0.80), List.of(0.20, 0.10, -0.10))));
+                        anchor,
+                        List.of(firstCandidate, secondCandidate)));
+    }
+
+    @Test
+    void sendsPositionAlignedCachedEmbeddingsToHybridSimilarityRequest() {
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        when(restTemplate.postForObject(eq(URL), any(), eq(Map.class)))
+                .thenReturn(Map.of("scores", List.of(88.5, 71.2, 65.0)));
+
+        List<Double> anchor = validEmbedding(0.1);
+        List<Double> cachedCandidate = validEmbedding(0.2);
+        client(restTemplate).fetchScores(
+                "quiet lifestyle",
+                List.of("quiet and tidy", "social", "early riser"),
+                anchor,
+                Arrays.asList(cachedCandidate, null, cachedCandidate));
+
+        org.mockito.ArgumentCaptor<Map> payload = org.mockito.ArgumentCaptor.forClass(Map.class);
+        org.mockito.Mockito.verify(restTemplate).postForObject(eq(URL), payload.capture(), eq(Map.class));
+        Map captured = payload.getValue();
+        assertEquals(anchor, captured.get("anchor_embedding"));
+        assertEquals(Arrays.asList(cachedCandidate, null, cachedCandidate), captured.get("candidate_embeddings"));
+    }
+
+    @Test
+    void rejectsEmbeddingWithWrongDimensionOrNonFiniteValue() {
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        when(restTemplate.postForObject(eq(EMBEDDING_URL), any(), eq(Map.class)))
+                .thenReturn(Map.of("embedding", List.of(0.1, Double.NaN)));
+
+        assertTrue(client(restTemplate).fetchEmbedding("quiet lifestyle").isEmpty());
+    }
+
+    @Test
+    void rejectsNonFiniteSimilarityScores() {
+        RestTemplate restTemplate = mock(RestTemplate.class);
+        when(restTemplate.postForObject(eq(URL), any(), eq(Map.class)))
+                .thenReturn(Map.of("scores", List.of(Double.POSITIVE_INFINITY, 71.2)));
+
+        assertTrue(client(restTemplate).fetchScores("quiet lifestyle", CANDIDATES).isEmpty());
+    }
+
+    private static List<Double> validEmbedding(double value) {
+        List<Double> embedding = new ArrayList<>();
+        for (int i = 0; i < AiSimilarityClient.EMBEDDING_DIMENSION; i++) {
+            embedding.add(value);
+        }
+        return embedding;
     }
 
     private AiSimilarityClient client(RestTemplate restTemplate) {

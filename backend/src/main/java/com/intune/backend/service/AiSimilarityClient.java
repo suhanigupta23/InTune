@@ -9,9 +9,12 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.HashMap;
 
 @Service
 public class AiSimilarityClient {
+
+    public static final int EMBEDDING_DIMENSION = 384;
 
     private final RestTemplate restTemplate;
     private final String similarityUrl;
@@ -30,11 +33,34 @@ public class AiSimilarityClient {
     }
 
     public Optional<List<Double>> fetchScores(String anchor, List<String> candidates) {
+        return fetchScores(anchor, candidates, null, null);
+    }
+
+    public Optional<List<Double>> fetchScores(
+            String anchor,
+            List<String> candidates,
+            List<Double> anchorEmbedding,
+            List<List<Double>> candidateEmbeddings) {
+        if (anchorEmbedding != null && !isValidEmbedding(anchorEmbedding)) {
+            return Optional.empty();
+        }
+        if (candidateEmbeddings != null
+                && (candidateEmbeddings.size() != candidates.size()
+                || candidateEmbeddings.stream().anyMatch(
+                embedding -> embedding != null && !isValidEmbedding(embedding)))) {
+            return Optional.empty();
+        }
+
         try {
-            Map<String, Object> payload = Map.of(
-                    "anchor", anchor,
-                    "candidates", candidates
-            );
+            Map<String, Object> payload = new HashMap<>();
+            payload.put("anchor", anchor);
+            payload.put("candidates", candidates);
+            if (anchorEmbedding != null) {
+                payload.put("anchor_embedding", anchorEmbedding);
+            }
+            if (candidateEmbeddings != null) {
+                payload.put("candidate_embeddings", candidateEmbeddings);
+            }
             Map<String, Object> response = restTemplate.postForObject(similarityUrl, payload, Map.class);
 
             if (response == null || !(response.get("scores") instanceof List<?> rawScores)) {
@@ -46,7 +72,11 @@ public class AiSimilarityClient {
                 if (!(score instanceof Number number)) {
                     return Optional.empty();
                 }
-                scores.add(number.doubleValue());
+                double value = number.doubleValue();
+                if (!Double.isFinite(value)) {
+                    return Optional.empty();
+                }
+                scores.add(value);
             }
 
             if (scores.size() != candidates.size()) {
@@ -71,14 +101,18 @@ public class AiSimilarityClient {
             }
 
             List<Double> embedding = new ArrayList<>();
-            for (Object value : rawEmbedding) {
-                if (!(value instanceof Number number)) {
+            for (Object rawValue : rawEmbedding) {
+                if (!(rawValue instanceof Number number)) {
                     return Optional.empty();
                 }
-                embedding.add(number.doubleValue());
+                double value = number.doubleValue();
+                if (!Double.isFinite(value)) {
+                    return Optional.empty();
+                }
+                embedding.add(value);
             }
 
-            return embedding.isEmpty() ? Optional.empty() : Optional.of(embedding);
+            return isValidEmbedding(embedding) ? Optional.of(embedding) : Optional.empty();
         } catch (RestClientException | ClassCastException exception) {
             return Optional.empty();
         }
@@ -87,6 +121,12 @@ public class AiSimilarityClient {
     public Optional<List<Double>> fetchScoresFromEmbeddings(
             List<Double> anchorEmbedding,
             List<List<Double>> candidateEmbeddings) {
+        if (!isValidEmbedding(anchorEmbedding)
+                || candidateEmbeddings == null
+                || candidateEmbeddings.stream().anyMatch(embedding -> !isValidEmbedding(embedding))) {
+            return Optional.empty();
+        }
+
         try {
             Map<String, Object> payload = Map.of(
                     "anchor_embedding", anchorEmbedding,
@@ -106,7 +146,11 @@ public class AiSimilarityClient {
                 if (!(score instanceof Number number)) {
                     return Optional.empty();
                 }
-                scores.add(number.doubleValue());
+                double value = number.doubleValue();
+                if (!Double.isFinite(value)) {
+                    return Optional.empty();
+                }
+                scores.add(value);
             }
 
             return scores.size() == candidateEmbeddings.size()
@@ -115,5 +159,11 @@ public class AiSimilarityClient {
         } catch (RestClientException | ClassCastException exception) {
             return Optional.empty();
         }
+    }
+
+    public static boolean isValidEmbedding(List<Double> embedding) {
+        return embedding != null
+                && embedding.size() == EMBEDDING_DIMENSION
+                && embedding.stream().allMatch(value -> value != null && Double.isFinite(value));
     }
 }
